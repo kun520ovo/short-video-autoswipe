@@ -35,8 +35,8 @@ class AutomationEngine(
     private var waitTicket: WaitTicket? = null
     // App/window transitions may resume; this intent is never persisted across processes.
     private var resumeWhenReady = false
-    // Manual Continue can control another app without changing the saved launch settings.
-    private var resumedTarget: TargetApp? = null
+    // Startup and manual Continue may select another app for this task only.
+    private var targetOverride: TargetApp? = null
     val waitingForAutoResume: Boolean
         get() = state.value.status == RunStatus.PAUSED && resumeWhenReady
 
@@ -59,7 +59,7 @@ class AutomationEngine(
         val launched = runCatching { launchTarget().getOrThrow() }
         if (launched.isFailure) return@withContext CommandResult.Rejected("无法打开目标应用，请重新选择")
         cancelWorker()
-        resumedTarget = null
+        targetOverride = null
         mutableState.value = RunState(
             status = RunStatus.RUNNING,
             session = RunSession(
@@ -100,7 +100,7 @@ class AutomationEngine(
             (check.kind != BlockKind.GEOMETRY || current.session.stage != RunStage.STARTUP)) {
             return@withContext CommandResult.Rejected(check.reason)
         }
-        resumedTarget = foreground
+        targetOverride = foreground
         continueSession(current)
         CommandResult.Accepted
     }
@@ -108,7 +108,7 @@ class AutomationEngine(
     suspend fun stop() = withContext(dispatcher) {
         if (state.value.session == null && !state.value.overlayVisible) return@withContext
         cancelWorker()
-        resumedTarget = null
+        targetOverride = null
         mutableState.value = RunState(status = RunStatus.STOPPED)
     }
 
@@ -142,7 +142,7 @@ class AutomationEngine(
     }
 
     private fun session(): RunSession = requireNotNull(state.value.session)
-    private fun activeTarget(): TargetApp = resumedTarget ?: session().target
+    private fun activeTarget(): TargetApp = targetOverride ?: session().target
     private fun updateSession(transform: (RunSession) -> RunSession) {
         mutableState.value = state.value.copy(session = transform(session()))
     }
@@ -211,7 +211,7 @@ class AutomationEngine(
 
     private fun complete() {
         cancelWorker()
-        resumedTarget = null
+        targetOverride = null
         mutableState.value = state.value.copy(status = RunStatus.COMPLETED, session = session().copy(waitRemainingMs = 0), pauseReason = null, overlayVisible = true)
         log("已完成 " + session().completed + " 次")
     }
@@ -223,14 +223,19 @@ class AutomationEngine(
             try {
                 if (!current(token)) return@launch
                 if (session().stage == RunStage.STARTUP) {
-                    log(if (session().waitRemainingMs == 10_000L) "打开应用后先等待 10 秒" else "继续启动等待")
+                    log(if (session().waitRemainingMs == 10_000L) "10 秒后操作前台应用，请切到目标页面" else "继续启动等待")
                 }
                 while (current(token)) {
                     when (session().stage) {
                         RunStage.STARTUP -> {
                             waitCurrentStage(token)
-                            if (!current(token) || !requireSafe()) return@launch
-                            log("开始自动上滑")
+                            if (!current(token)) return@launch
+                            val foreground = port.foregroundTarget()
+                            if (foreground != null && foreground.packageName != activeTarget().packageName) {
+                                targetOverride = foreground
+                            }
+                            if (!requireSafe()) return@launch
+                            log("开始自动上滑：" + activeTarget().label)
                             updateSession { it.copy(stage = RunStage.PREPARE_CYCLE) }
                         }
                         RunStage.PREPARE_CYCLE -> prepareCycle()

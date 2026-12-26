@@ -644,18 +644,76 @@ class AutomationEngineTest {
         engine.stop()
     }
     @Test
-    fun leavingDuringStartupIsCheckedAfterTenSecondsAndReturningDoesNotRestartTheDelay() = runTest {
-        val port = FakePort().apply { safe = SafetyCheck.Blocked(BlockKind.FOREGROUND, "应用尚未进入前台") }
+    fun startupUsesTheAppInFrontAtTenSecondsForBothGesturesWithoutChangingLaunchSettings() = runTest {
+        val port = FakePort()
+        val engine = engine(port)
+        val other = TargetApp("other.video", "other.video/.Main", "其他视频")
+        engine.start(config(1, 2, true), target) { Result.success(Unit) }
+        runCurrent(); advanceTimeBy(5_000)
+        port.foreground = other
+        engine.environmentChanged()
+        advanceTimeBy(4_999); runCurrent()
+        assertEquals(RunStage.STARTUP, requireNotNull(engine.state.value.session).stage)
+        assertEquals(0, port.inspections)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(RunStatus.RUNNING, engine.state.value.status)
+        assertEquals(RunStage.WAIT_BEFORE_LIKE, requireNotNull(engine.state.value.session).stage)
+        assertFalse(engine.waitingForAutoResume)
+        advanceTimeBy(999); runCurrent()
+        assertEquals(0, port.likes)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(listOf(other), port.likeTargets)
+        assertEquals(0, port.swipeRequests)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(listOf(other), port.swipeTargets)
+        assertEquals(RunStatus.COMPLETED, engine.state.value.status)
+        val session = requireNotNull(engine.state.value.session)
+        assertEquals(target, session.target)
+        assertEquals(target.label, session.config.appName)
+    }
+
+    @Test
+    fun switchingAgainAfterStartupPausesUntilTheNewTargetReturns() = runTest {
+        val port = FakePort()
+        val engine = engine(port)
+        val other = TargetApp("other.video", "other.video/.Main", "其他视频")
+        engine.start(config(1, 2), target) { Result.success(Unit) }
+        runCurrent(); advanceTimeBy(9_999)
+        port.foreground = other
+        advanceTimeBy(1_001); runCurrent()
+        assertEquals(RunStatus.RUNNING, engine.state.value.status)
+        port.foreground = target
+        engine.environmentChanged()
+        assertEquals(RunStatus.PAUSED, engine.state.value.status)
+        assertTrue(engine.waitingForAutoResume)
+        assertEquals(1_000L, requireNotNull(engine.state.value.session).waitRemainingMs)
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(0, port.swipeRequests)
+        port.foreground = other
+        engine.environmentChanged(); runCurrent()
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(listOf(other), port.swipeTargets)
+        assertEquals(RunStatus.COMPLETED, engine.state.value.status)
+    }
+
+    @Test
+    fun unresolvableDifferentAppAtStartupStillWaitsForTheOriginalTarget() = runTest {
+        val port = FakePort().apply {
+            foreground = null
+            safe = SafetyCheck.Blocked(BlockKind.FOREGROUND, "应用尚未进入前台")
+        }
         val engine = engine(port)
         engine.start(config(1), target) { Result.success(Unit) }
         runCurrent(); advanceTimeBy(10_000); runCurrent()
         assertEquals(RunStatus.PAUSED, engine.state.value.status)
         assertEquals(0L, requireNotNull(engine.state.value.session).waitRemainingMs)
         assertEquals(0, port.swipeRequests)
+        port.foreground = target
         port.safe = SafetyCheck.Ready
         engine.environmentChanged(); runCurrent()
         advanceTimeBy(1_000); runCurrent()
         assertEquals(RunStatus.COMPLETED, engine.state.value.status)
+        assertEquals(listOf(target), port.swipeTargets)
     }
 
     @Test
